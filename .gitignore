@@ -1,0 +1,14 @@
+*
+!/.gitignore
+!/README.md
+!/用户说明.txt
+!/第三方许可.txt
+!/许可证/
+!/许可证/*.txt
+!/源码/
+!/源码/*.py
+!/源码/ui.html
+!/源码/会话搜索.spec
+!/源码/tests/
+!/源码/tests/test_*.py
+!/源码/tests/ui_smoke.cjs

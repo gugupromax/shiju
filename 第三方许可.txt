@@ -1,0 +1,5 @@
+Windows x64 依赖说明
+CPython 3.14.3 采用 PSF License。完整条款及随附组件声明见许可证/Python-and-components.txt。
+SQLite / FTS5 属公共领域。OpenSSL 3 采用 Apache-2.0。libffi 采用 MIT，bzip2 采用 bzip2 许可。XZ 的 liblzma 组件按 Python 随附声明。Zstandard 采用 BSD 许可，python-zstandard 0.25.0 见 zstandard.txt。
+PyInstaller 6.22.3 引导程序采用 GPL 及打包例外，见 pyinstaller.txt。Microsoft Visual C++ 运行库、UCRT 和 Windows API 组件适用微软许可。系统浏览器由用户提供。Playwright 与 Node 仅用于测试，未装入程序。
+本候选仅供本地验收。正式分发前应复核微软运行库再分发资格及各二进制组件声明。
