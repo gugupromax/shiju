@@ -6,9 +6,20 @@
 
 选中原会话，点击「复制给 AI」，把读取指引粘贴到新工具。接收方需要有权限读取本机原文件。每次交接由你发起，拾句不会在后台自动同步聊天记录。
 
-**[下载 v1.5.1 Windows x64 便携版 · 9.73 MiB](https://github.com/gugupromax/shiju/releases/download/v1.5.1/Shiju-1.5.1-Windows-x64.zip)**　·　[正式版说明与 SHA256](https://github.com/gugupromax/shiju/releases/tag/v1.5.1)　·　[用户说明](用户说明.txt)
+**[下载 v1.6.0 Windows x64 便携版 · 9.73 MiB](https://github.com/gugupromax/shiju/releases/download/v1.6.0/Shiju-1.6.0-Windows-x64.zip)**　·　[正式版说明与 SHA256](https://github.com/gugupromax/shiju/releases/tag/v1.6.0)　·　[用户说明](用户说明.txt)
 
-![拾句深色主界面，左侧显示最近会话，右侧预览选中的对话](docs/main.png)
+![拾句深色主界面，左侧按来源筛选，中间浏览会话，右侧预览与复制](docs/main.png)
+
+## v1.6.0 电脑工作台
+
+左侧显示各来源已索引的会话数。悬停来源点「仅此」可单独查看，点「全选」恢复。窗口变窄时，用「筛选」展开来源和存储管理。
+
+| 快捷键 | 操作 |
+| --- | --- |
+| Ctrl + K | 聚焦搜索，输入后按 Enter |
+| ↓ / ↑ | 从搜索框按 ↓ 进入结果，再用方向键切换预览 |
+| F3 / Shift + F3 | 下一条或上一条命中消息 |
+| Ctrl + Alt + C | 复制给 AI |
 
 ## 第一次跨工具交接
 
@@ -27,11 +38,11 @@
 
 ## 找到要交接的会话
 
-用空格分开关键词，用双引号匹配短语。下图取消勾选了 DSH，只查看 Codex 和 WorkBuddy 中包含「露营」和「装备」的会话。
+用空格分开关键词，用双引号匹配短语。下图取消勾选了 DSH，只查看 Codex 和 WorkBuddy 中包含「装备」和「清单」的会话。
 
 ![关键词高亮与来源筛选](docs/search.png)
 
-### v1.5.1 新增千问办公（试验性支持）
+### 千问办公（试验性支持）
 
 千问办公（QwenWork）支持 .qwenworkcn 下的 .harness/*/qwenwork/qwenwork.db 和 projects 下的 JSONL，同时识别 .qoderworkcn/projects。可直接指定 qwenwork.db 文件或旧版 projects 目录。只读已提交的 WAL 数据。使用虚拟样例验证，实际版本兼容性待确认。
 
