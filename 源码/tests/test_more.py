@@ -23,7 +23,7 @@ class More(unittest.TestCase):
   write('.gemini/tmp/demo/chats/session-a.json',dict(sessionId='old',messages=[dict(type='user',content='alpha')]))
   write('.gemini/tmp/demo/chats/session-b.jsonl',dict(sessionId='new'),dict(type='user',id='1',content='old'),dict(type='gemini',id='2',content='secret'),{'$rewindTo':'2'},{'$patch':dict(updates=[dict(id='1',content=[dict(text='alpha')])])})
  def test_more(self):
-  self.assertEqual(len(sources.SUPPORTED_TOOLS),9)
+  self.assertEqual(len(sources.SUPPORTED_TOOLS),10)
   tools={'Cursor','Claude Code','Gemini CLI'}
   result=self.a.index.rebuild(tools=tools)
   self.assertFalse(result['errors'])
@@ -39,7 +39,10 @@ class More(unittest.TestCase):
   self.assertFalse(app.Application(a.data_dir).auto_clean)
  def test_modal(self):
   a=self.a
-  a.selected_tools=['Cursor','Claude Code','Gemini CLI']
+  from test_qwenwork import fixture
+  db, con = fixture(self.r)
+  self.addCleanup(con.close)
+  a.selected_tools=['Cursor','Claude Code','Gemini CLI','千问办公']
   a.index.rebuild(tools=set(a.selected_tools))
   a.indexing=True
   server=app.ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
@@ -69,13 +72,13 @@ class More(unittest.TestCase):
     expect(p.locator('#autoClean')).to_be_checked()
     p.click('#storeClose')
     p.click('#sourceButton')
-    expect(p.locator('.location')).to_have_count(9)
-    expect(p.locator('.source-candidate input:enabled')).to_have_count(3)
+    expect(p.locator('.location')).to_have_count(10)
+    expect(p.locator('.source-candidate input:enabled')).to_have_count(4)
     p.click('#cancelSources')
     p.evaluate("Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>{window.copied=t;document.body.dataset.done='yes'}}})")
     p.fill('#query','alpha')
     p.press('#query','Enter')
-    expect(p.locator('button.result')).to_have_count(4)
+    expect(p.locator('button.result')).to_have_count(6)
     paths=set()
     for row in p.locator('button.result').all():
      row.click()
@@ -88,8 +91,15 @@ class More(unittest.TestCase):
      self.assertIn('读取说明',clip)
      path=Path(clip.split('记录路径：')[1].splitlines()[0])
      self.assertTrue(path.is_file() and self.r in path.parents)
+     if path==db:
+      self.assertIn('WAL',clip)
+      self.assertIn('qdb',clip)
+     if path.name=='old.jsonl':
+      self.assertIn('JSONL',clip)
+      self.assertIn('qold',clip)
      paths.add(path)
-    self.assertEqual(len(paths),4)
+    self.assertIn(db,paths)
+    self.assertEqual(len(paths),6)
     self.assertFalse(errors,errors)
     b.close()
   finally:

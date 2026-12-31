@@ -44,7 +44,7 @@ class Message:
 def _source(path: Path, tool: str, format_name: str) -> SourceFile:
     stat = path.stat()
     size, stamp = stat.st_size, stat.st_mtime_ns
-    if tool in ("ZCode", "OpenCode"):
+    if format_name == "sqlite":
         wal = _file_signature(str(path) + "-wal")
         if wal is not None:
             wal_size, wal_stamp = wal
@@ -59,7 +59,7 @@ def _source(path: Path, tool: str, format_name: str) -> SourceFile:
     return SourceFile(str(path.absolute()), tool, format_name, size, stamp)
 
 
-SUPPORTED_TOOLS = frozenset({"WorkBuddy", "Codex", "DSH", "ZCode", "Antigravity", "OpenCode", "Claude Code", "Cursor", "Gemini CLI"})
+SUPPORTED_TOOLS = frozenset({"WorkBuddy", "Codex", "DSH", "ZCode", "Antigravity", "OpenCode", "Claude Code", "Cursor", "Gemini CLI", "千问办公"})
 
 
 def local_path(value):
@@ -105,10 +105,62 @@ def locations(paths=None):
                 "DSH":[dsh/"sessions"],"Antigravity":[home/".gemini/antigravity/brain"],
                 "Claude Code":[Path(os.environ.get("CLAUDE_CONFIG_DIR") or home/".claude")/"projects"],
                 "Cursor":[home/".cursor/projects"],"Gemini CLI":[home/".gemini/tmp"],
+                "千问办公":[home/".qwenworkcn", home/".qoderworkcn"],
                 "ZCode":[home/".zcode/cli/db/db.sqlite"],"OpenCode":[_opencode_path(home)]}
     for name, value in validate_paths(paths or {}).items():
         defaults[name] = [Path(value)]
     return defaults
+
+
+def _qwen_locations(places, roots, files, warnings):
+    # Never scan the full app profile for JSONL: it also holds non-chat data.
+    tool = "千问办公"
+    before = len(files), len(roots)
+
+    def database(path):
+        try:
+            path = local_path(str(path))
+            path.stat()
+            if path.is_file():
+                files.append(_source(path, tool, "sqlite"))
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError) as exc:
+            warnings.append(f"{tool}：无法读取 {path}（{exc}）")
+
+    for base in places[tool]:
+        try:
+            base = local_path(str(base))
+            base.stat()
+            if base.is_file():
+                if base.suffix.lower() not in (".db", ".sqlite", ".sqlite3"):
+                    raise ValueError("请选择 qwenwork.db 或会话目录")
+                database(base)
+                continue
+            if not base.is_dir():
+                raise ValueError("请选择会话目录")
+            if base.name.lower() == ".qoderworkcn":
+                projects = base / "projects"
+            elif base.name.lower() == ".qwenworkcn" or (base / ".harness").exists() or (base / "projects").is_dir():
+                harness = local_path(str(base / ".harness"))
+                if harness.is_dir():
+                    for engine in harness.iterdir():
+                        if not engine.is_symlink() and not engine.is_junction() and engine.is_dir():
+                            database(engine / "qwenwork" / "qwenwork.db")
+                projects = base / "projects"
+            elif (base / "qwenwork.db").is_file():
+                database(base / "qwenwork.db")
+                continue
+            else:
+                projects = base
+            if projects.is_dir():
+                roots.append((projects, tool))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as exc:
+            warnings.append(f"{tool}：无法读取 {base}（{exc}）")
+    if before == (len(files), len(roots)):
+        warnings.append(f"{tool}：未找到 qwenwork.db 或 projects 会话目录")
 
 
 def discover_sources(tools=None, paths=None):
@@ -118,6 +170,8 @@ def discover_sources(tools=None, paths=None):
     sources: list[SourceFile] = []
     warnings: list[str] = []
     seen: set[str] = set()
+    if "千问办公" in tools:
+        _qwen_locations(places, roots, sources, warnings)
     for root, tool in roots:
         if tool not in tools:
             continue
@@ -141,7 +195,7 @@ def discover_sources(tools=None, paths=None):
                 compressed = name.endswith((".jsonl.zst", ".jsonl.zstd"))
                 if tool=="Cursor" and (not plain or ("agent-transcripts" not in Path(directory).parts and not (paths or {}).get(tool))):
                     continue
-                if tool=="Claude Code" and not plain:
+                if tool in ("Claude Code", "千问办公") and not plain:
                     continue
                 if tool=="Gemini CLI":
                     if not name.startswith("session-") or not name.endswith((".json",".jsonl")):
@@ -265,6 +319,13 @@ def dialogue_text(tool, role, text):
         if tool == "Codex" and text.startswith('{"risk_level":') and '"outcome":' in text and '"user_authorization":' in text:
             return ""
         return text
+    if tool == "千问办公":
+        # QwenWork prepends workspace and runtime metadata to user messages.
+        text = re.sub(r"<(workspace_context|runtime_environment|system[-_]reminder|skills_directory|unattended_task|host_context_checkpoint)\b[^>]*>.*?</\1>",
+                      "", text, flags=re.S | re.I).strip()
+        wrapped = re.match(r"<(user_message|user_query|user_request)>(.*?)</\1>\s*$", text, re.I | re.S)
+        if wrapped:
+            return wrapped.group(2).strip()
     if tool == "Codex" and text.lstrip().startswith((
         "The following is the Codex agent history added since your last approval assessment.",
         "The following is the Codex agent history whose request action you are assessing.",
@@ -638,6 +699,54 @@ def _zcode(source: SourceFile) -> Iterator[Message]:
         con.close()
 
 
+def _qwenwork(source):
+    if source.format == "jsonl":
+        yield from _transcript(source)
+        return
+    with contextlib.closing(_open_sqlite_snapshot(source.path)) as con:
+        tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if {"session", "message", "part"} <= tables:
+            session, message, part = "session", "message", "part"
+        elif {"session_v2", "session_message", "session_part"} <= tables:
+            session, message, part = "session_v2", "session_message", "session_part"
+        else:
+            raise ValueError("暂不支持此千问办公数据库结构，已保留原索引")
+
+        def columns(table):
+            return {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
+
+        mc, pc, sc = columns(message), columns(part), columns(session)
+        # All identifiers below are fixed constants, not values supplied by the DB.
+        role = "m.type" if "type" in mc else "NULL"
+        parent = "s.parent_id" if "parent_id" in sc else "NULL"
+        order = "m.seq" if "seq" in mc else "m.time_created"
+        piece = "p.ordinal" if "ordinal" in pc else "p.id"
+        query = f"""SELECT m.id mid, m.session_id sid, m.time_created stamp,
+                    m.data meta, {role} kind, s.title title, {parent} parent, p.data body
+                    FROM {message} m JOIN {session} s ON m.session_id=s.id
+                    LEFT JOIN {part} p ON p.message_id=m.id
+                    ORDER BY m.session_id, {order}, m.id, {piece}"""
+        import itertools
+        for mid, group in itertools.groupby(con.execute(query), key=lambda r: r["mid"]):
+            row = next(group)
+            meta = json.loads(row["meta"])
+            who = _role(meta.get("role") or row["kind"])
+            if who not in ("user", "assistant"):
+                continue
+            chunks = []
+            for entry in itertools.chain([row], group):
+                if entry["body"] is None:
+                    continue
+                block = json.loads(entry["body"])
+                if block.get("type") == "text" and not block.get("synthetic") and not block.get("ignored"):
+                    chunks.append(_visible_text(block))
+            text = "\n".join(chunks) if row["body"] is not None else _visible_text(meta.get("text") or meta.get("content"))
+            if text.strip():
+                sid = str(row["sid"])
+                yield Message(sid, row["title"] or "千问办公会话", who, text,
+                              _timestamp(row["stamp"]), bool(row["parent"]), f"会话 {sid} · message {mid}")
+
+
 def _opencode(source: SourceFile) -> Iterator[Message]:
     with contextlib.closing(_open_sqlite_snapshot(source.path)) as con:
         query = """SELECT m.id, m.session_id, m.type, m.time_created, m.data,
@@ -690,6 +799,10 @@ def _transcript(source):
         if role not in ("assistant","user"):
             continue
         text=_visible_text(body.get("content"))
+        if source.tool == "千问办公":
+            text = dialogue_text(source.tool, role, text)
+            if not text.strip():
+                continue
         if role=="user" and source.tool=="Cursor":
             queries=re.findall(r"<user_query>(.*?)</user_query>",text,re.S)
             if queries:
@@ -753,7 +866,7 @@ def _gemini(source):
 def iter_messages(source: SourceFile) -> Iterator[Message]:
     """Yield conversation text only."""
     adapters = {
-        "Claude Code": _transcript, "Cursor": _transcript, "Gemini CLI": _gemini,
+        "千问办公": _qwenwork, "Claude Code": _transcript, "Cursor": _transcript, "Gemini CLI": _gemini,
         "WorkBuddy": _workbuddy, "Codex": _codex, "DSH": _dsh,
         "ZCode": _zcode, "Antigravity": _antigravity, "OpenCode": _opencode,
     }
@@ -763,7 +876,7 @@ def iter_messages(source: SourceFile) -> Iterator[Message]:
         raise ValueError(f"不支持的来源：{source.tool}") from exc
     for message in adapter(source):
         if message.role in ("user", "assistant"):
-            if source.tool in ("ZCode", "OpenCode"):
+            if source.tool in ("ZCode", "OpenCode") or (source.tool == "千问办公" and source.format == "sqlite"):
                 message.text = dialogue_text(source.tool, message.role, message.text)
             if message.text.strip():
                 yield message

@@ -6,7 +6,7 @@
 
 选中原会话，点击「复制给 AI」，把读取指引粘贴到新工具。接收方需要有权限读取本机原文件。每次交接由你发起，拾句不会在后台自动同步聊天记录。
 
-**[下载 v1.5.0 Windows x64 便携版 · 9.73 MiB](https://github.com/gugupromax/shiju/releases/download/v1.5.0/Shiju-1.5.0-Windows-x64.zip)**　·　[正式版说明与 SHA256](https://github.com/gugupromax/shiju/releases/tag/v1.5.0)　·　[用户说明](用户说明.txt)
+**[下载 v1.5.1 Windows x64 便携版 · 9.73 MiB](https://github.com/gugupromax/shiju/releases/download/v1.5.1/Shiju-1.5.1-Windows-x64.zip)**　·　[正式版说明与 SHA256](https://github.com/gugupromax/shiju/releases/tag/v1.5.1)　·　[用户说明](用户说明.txt)
 
 ![拾句深色主界面，左侧显示最近会话，右侧预览选中的对话](docs/main.png)
 
@@ -31,10 +31,14 @@
 
 ![关键词高亮与来源筛选](docs/search.png)
 
-支持 WorkBuddy、Codex、DSH、Antigravity、Claude Code、Cursor、Gemini CLI、ZCode 和 OpenCode 的本地记录。Cursor 仅支持 JSONL 转录。加密记录和纯云端对话无法直接搜索。
+### v1.5.1 新增千问办公（试验性支持）
+
+千问办公（QwenWork）支持 .qwenworkcn 下的 .harness/*/qwenwork/qwenwork.db 和 projects 下的 JSONL，同时识别 .qoderworkcn/projects。可直接指定 qwenwork.db 文件或旧版 projects 目录。只读已提交的 WAL 数据。使用虚拟样例验证，实际版本兼容性待确认。
+
+支持千问办公、WorkBuddy、Codex、DSH、Antigravity、Claude Code、Cursor、Gemini CLI、ZCode 和 OpenCode 的本地记录。Cursor 仅支持 JSONL 转录。加密记录和纯云端对话无法直接搜索。
 
 <details>
-<summary>查看九种来源与自定义路径</summary>
+<summary>查看十种来源与自定义路径</summary>
 
 ![选择来源和自定义路径](docs/sources.png)
 

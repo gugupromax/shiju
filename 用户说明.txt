@@ -1,4 +1,4 @@
-﻿会话搜索 1.5.0  |  Windows 64 位
+﻿会话搜索 1.5.1  |  Windows 64 位
 
 一、首次打开
 解压整个文件夹到本机普通可写位置，双击会话搜索.exe。浏览器打开后点击“扫描来源”，勾选需要的 Agent，保存后建立索引。再次启动会检查变化，未改变的文件跳过。扫描仅检查支持的位置，文件存在不代表一定包含可读正文。
@@ -20,6 +20,7 @@ Ctrl+K 聚焦。输入多个词按空格分隔，可跨消息匹配。双引号�
 外观默认深色。点击顶栏的太阳或月亮按钮切换，偏好单独保存在搜索数据目录的外观.txt，重新打开后生效。若偏好损坏则使用深色。
 
 新增来源默认不勾选。在来源设置里重新扫描，勾选后保存。没有检测到文件时，可填写本机目录后再扫描。
+千问办公（QwenWork）支持 .qwenworkcn 下的 .harness/*/qwenwork/qwenwork.db 和 projects 下的 JSONL，同时识别 .qoderworkcn/projects。可直接指定 qwenwork.db 文件或旧版 projects 目录。只读已提交的 WAL 数据。使用虚拟样例验证，实际版本兼容性待确认。
 Claude Code 默认读 %USERPROFILE%\.claude\projects 下的 JSONL，设置 CLAUDE_CONFIG_DIR 后使用其 projects 子目录。
 Cursor 默认读 %USERPROFILE%\.cursor\projects 下 agent-transcripts 中的 JSONL，不读取 state.vscdb。
 Gemini CLI 默认读 %USERPROFILE%\.gemini\tmp 下各项目 chats 目录中的 session-*.json 和 session-*.jsonl。
