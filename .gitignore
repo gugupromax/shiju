@@ -12,3 +12,5 @@
 !/源码/tests/
 !/源码/tests/test_*.py
 !/源码/tests/ui_smoke.cjs
+!/docs/
+!/docs/*.png
