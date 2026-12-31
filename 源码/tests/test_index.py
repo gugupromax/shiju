@@ -1,5 +1,6 @@
 from __future__ import annotations
 import importlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -244,6 +245,93 @@ class IndexTests(unittest.TestCase):
         stats = self.index.stats()
         self.assertEqual(stats["no_message_files"], 1)
         self.assertEqual(stats["sources"][0]["no_message_files"], 1)
+
+    def test_retain_missing_is_an_explicit_choice(self):
+        self.assertFalse(SearchIndex(Path(self.tmp.name) / "plain").retain_missing)
+        self.assertTrue(SearchIndex(Path(self.tmp.name) / "keep", retain_missing=True).retain_missing)
+
+    def test_shorter_stable_source_replaces_previous_index(self):
+        index = SearchIndex(Path(self.tmp.name) / "keep", retain_missing=True)
+        path = self.files[0].path
+        Path(path).touch()
+        self.content[path] = [Message("one", "标题", "user", "旧消息 alpha"),
+                              Message("one", "标题", "assistant", "旧回复 beta")]
+        with patch.object(sources, "discover_sources", return_value=(self.files, [])), \
+             patch.object(sources, "iter_messages", side_effect=lambda s: iter(self.content[s.path])):
+            self.assertEqual(index.rebuild()["changed"], 1)
+            self.assertEqual(index.search("alpha")["total"], 1)
+            # DSH surface replace / Gemini rewind / edited file: same session, fewer messages.
+            self.content[path] = [Message("one", "标题", "user", "合并后的新消息 gamma")]
+            os.utime(path, (1_700_000_100, 1_700_000_100))
+            result = index.rebuild()
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["warnings"], [])
+        self.assertEqual(result["changed"], 1)
+        self.assertEqual(index.search("alpha")["total"], 0)
+        self.assertEqual(index.search("gamma")["total"], 1)
+
+    def test_shorter_source_changing_during_read_keeps_previous_index(self):
+        index = SearchIndex(Path(self.tmp.name) / "busy", retain_missing=True)
+        path = self.files[0].path
+        Path(path).touch()
+        self.content[path] = [Message("one", "标题", "user", "旧消息 alpha"),
+                              Message("one", "标题", "assistant", "旧回复 beta")]
+        with patch.object(sources, "discover_sources", return_value=(self.files, [])), \
+             patch.object(sources, "iter_messages", side_effect=lambda s: iter(self.content[s.path])):
+            index.rebuild()
+        def rewriting(source):
+            yield Message("one", "标题", "user", "写入中的新消息 gamma")
+            Path(path).write_bytes(b"partial")  # the file is rewritten while it is read
+            os.utime(path, (1_700_000_500, 1_700_000_500))
+        self.files[0].mtime_ns = os.stat(path).st_mtime_ns
+        with patch.object(sources, "discover_sources", return_value=(self.files, [])), \
+             patch.object(sources, "iter_messages", side_effect=rewriting):
+            result = index.rebuild()
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["changed"], 0)
+        self.assertTrue(any("读取期间发生变化" in w for w in result["warnings"]))
+        self.assertEqual(index.search("alpha")["total"], 1)
+        self.assertEqual(index.search("gamma")["total"], 0)
+        self.assertEqual(index.stats()["errors"], [])
+
+    def test_corrupt_source_keeps_previous_index(self):
+        index = SearchIndex(Path(self.tmp.name) / "real", retain_missing=True)
+        record = Path(self.tmp.name) / "real.jsonl"
+        record.write_text(json.dumps({"type": "message", "sessionId": "s", "role": "user",
+                                      "content": "真实消息 alpha", "timestamp": "2026-12-01T10:00:00+08:00"},
+                                     ensure_ascii=False) + "\n", "utf8")
+        with patch.object(sources, "discover_sources", return_value=([sources._source(record, "WorkBuddy", "jsonl")], [])):
+            self.assertEqual(index.rebuild()["changed"], 1)
+            self.assertEqual(index.search("alpha")["total"], 1)
+            record.write_text('{"type": "message", "sessionId": "s", "role": "user", "content": "坏行 alpha", "timestamp": "x"}\n{"type": \n', "utf8")
+            with patch.object(sources, "discover_sources", return_value=([sources._source(record, "WorkBuddy", "jsonl")], [])):
+                result = index.rebuild()
+        self.assertEqual(len(result["errors"]), 1)
+        self.assertEqual(index.search("alpha")["total"], 1)
+        self.assertEqual(index.search("坏行")["total"], 0)
+        self.assertEqual(len(index.stats()["errors"]), 1)
+
+    def test_exact_duplicates_are_indexed_once_real_messages_kept(self):
+        index = SearchIndex(Path(self.tmp.name) / "dedupe", retain_missing=True)
+        path = self.files[0].path
+        Path(path).touch()
+        self.content[path] = [
+            Message("s1", "会话一", "user", "重复正文", "2026-12-01T10:00:00+08:00"),
+            Message("s1", "会话一", "user", "重复正文", "2026-12-01T10:00:00+08:00"),
+            Message("s1", "会话一", "user", "重复正文", "2026-12-01T10:00:01+08:00"),
+            Message("s1", "会话一", "assistant", "重复正文", "2026-12-01T10:00:00+08:00"),
+            Message("s2", "会话二", "user", "重复正文", "2026-12-01T10:00:00+08:00"),
+        ]
+        with patch.object(sources, "discover_sources", return_value=(self.files, [])), \
+             patch.object(sources, "iter_messages", side_effect=lambda s: iter(self.content[s.path])):
+            index.rebuild()
+        stats = index.stats()
+        self.assertEqual(stats["messages"], 4)
+        self.assertEqual(stats["sessions"], 2)
+        self.assertEqual(index.get_session("WorkBuddy", "s1")["message_total"], 3)
+        result = index.search("重复正文")
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["results"][0]["hit_count"], 3)
 
 
 if __name__ == "__main__":

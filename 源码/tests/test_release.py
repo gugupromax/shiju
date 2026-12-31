@@ -1,4 +1,4 @@
-import tempfile,json,io,unittest
+import tempfile,json,io,time,unittest
 from pathlib import Path
 from unittest.mock import patch
 import app, storage, sources
@@ -34,10 +34,17 @@ class Release(unittest.TestCase):
             h.send_payload=lambda code,data:responses.append((code,data))
             with patch.object(storage,'compact',side_effect=error):
                 h.do_POST()
+                self.assertEqual(responses[0][0],202)
+                self.assertTrue(responses[0][1]['started'])
+                for _ in range(300):
+                    if not a.indexing:
+                        break
+                    time.sleep(.01)
+            self.assertFalse(a.indexing)
             self.assertEqual(a.index.search('camping')['total'],0)
             self.assertTrue(record.exists())
-            self.assertEqual(responses[0][0],200)
-            self.assertIn('low space',responses[0][1]['warning'])
+            self.assertEqual((a.clear_state['tool'],a.clear_state['state'],a.clear_state['removed']),('WorkBuddy','done',1))
+            self.assertIn('low space',a.clear_state['warning'])
 
     def test_automatic_no_cleanup_with_failed_scan(self):
         with tempfile.TemporaryDirectory(dir='.') as t:

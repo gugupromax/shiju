@@ -24,7 +24,7 @@ from search_index import SearchIndex
 import sources
 import storage
 
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 
 
 def application_dir() -> Path:
@@ -38,7 +38,7 @@ def resource_path(name: str) -> Path:
 class Application:
     def __init__(self, data_dir: Path):
         self.data_dir = data_dir
-        self.index = SearchIndex(data_dir)
+        self.index = SearchIndex(data_dir, retain_missing=True)
         self.token = secrets.token_urlsafe(32)
         self.lock = threading.RLock()
         self.indexing = False
@@ -58,8 +58,8 @@ class Application:
         self.selected_tools: list[str] | None = None
         self.auto_clean = True
         self.released = None
+        self.clear_state = None
         self.index.paths = {}
-        self.index.retain_missing = True
         self.scan_id = ""
         self.candidates: set[str] = set()
         self.settings_warning = ""
@@ -172,7 +172,8 @@ class Application:
             selected = list(self.selected_tools or [])
             state = {"indexing": self.indexing, "progress": dict(self.progress),
                      "auto_clean":self.auto_clean,"released":self.released,"last_error": self.last_error, "version": VERSION,
-                     "selected_tools": selected, "sources_configured": self.selected_tools is not None}
+                     "selected_tools": selected, "sources_configured": self.selected_tools is not None,
+                     "clear": dict(self.clear_state) if self.clear_state else None}
         state["stats"] = self.normalized_stats(selected)
         return state
 
@@ -210,6 +211,56 @@ class Application:
                     self.indexing = False
 
         threading.Thread(target=run, name="conversation-index", daemon=True).start()
+        return True
+
+    def start_clear(self, tool) -> bool:
+        """Verify and remove a disabled source's index in the background.
+
+        Reading every source file to confirm it can be rebuilt can take minutes
+        (large JSONL or compressed logs), so the request only starts the job. The
+        HTTP thread must not hold self.lock while files are read: /api/status and
+        the rest of the UI stay responsive, and the result is polled from status().
+        """
+        with self.lock:
+            if not isinstance(tool, str) or tool not in sources.SUPPORTED_TOOLS or tool in (self.selected_tools or []):
+                raise ValueError("请先停用该来源并等待索引完成")
+            if self.indexing:
+                raise RuntimeError("索引正在更新，请稍后再清除")
+            self.indexing = True
+            self.progress = {"phase": "clearing", "current": 0, "total": 0,
+                             "message": "正在核对停用索引的可重建性"}
+            self.clear_state = {"tool": tool, "state": "running", "removed": 0, "released": 0,
+                                "warning": "", "error": ""}
+
+        def progress(done, total):
+            with self.lock:
+                self.progress = {"phase": "clearing", "current": done, "total": total,
+                                 "message": "正在核对停用索引的可重建性"}
+
+        def run():
+            removed = released = 0
+            warning = error = ""
+            try:
+                before = storage.occupied(self.index.db_path) if hasattr(self.index, "db_path") else 0
+                removed = self.index.clear_disabled(tool, progress=progress)
+                if removed and before:
+                    try:
+                        storage.compact(self.index)
+                    except (OSError, RuntimeError, sqlite3.Error) as exc:
+                        warning = f"索引已清除，空间回收未完成。{exc}"
+                    released = max(0, before - storage.occupied(self.index.db_path))
+            except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+                error = str(exc)
+            finally:
+                with self.lock:
+                    if not error:
+                        self.released = released
+                    self.clear_state = {"tool": tool, "state": "error" if error else "done",
+                                        "removed": removed, "released": released,
+                                        "warning": warning, "error": error}
+                    self.indexing = False
+
+        threading.Thread(target=run, name="clear-disabled", daemon=True).start()
         return True
 
 
@@ -363,21 +414,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 payload = json.loads(self.rfile.read(length))
                 tool = payload.get("tool") if isinstance(payload,dict) else None
-                with self.app.lock:
-                    if not isinstance(tool,str) or tool not in sources.SUPPORTED_TOOLS or tool in (self.app.selected_tools or []) or self.app.indexing:
-                        raise ValueError("请先停用该来源并等待索引完成")
-                    before = storage.occupied(self.app.index.db_path) if hasattr(self.app.index,"db_path") else 0
-                    count = self.app.index.clear_disabled(tool)
-                    warning = ""
-                    released = 0
-                    if count and before:
-                        try:
-                            storage.compact(self.app.index)
-                        except (OSError, RuntimeError, sqlite3.Error) as exc:
-                            warning = f"索引已清除，空间回收未完成。{exc}"
-                        released = max(0, before-storage.occupied(self.app.index.db_path))
-                    self.app.released = released
-                self.send_payload(200, {"removed":count,"released":released,"warning":warning})
+                self.send_payload(202, {"started": self.app.start_clear(tool)})
             except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
                 self.send_payload(409, {"error":str(exc)})
         elif path == "/api/discover":
@@ -426,23 +463,30 @@ class Handler(BaseHTTPRequestHandler):
             self.send_payload(404, {"error": "地址不存在"})
 
 
-def try_existing(runtime_path: Path, launch_browser: bool) -> bool:
+def try_existing(runtime_path: Path, launch_browser: bool) -> tuple[str, str]:
+    """Ask the instance that already holds the data directory what to do next.
+
+    Returns ("opened", "") when the same version answered and the browser was
+    pointed at it, ("version", running_version) when another version owns the
+    data directory (waiting will never help), and ("waiting", "") when nothing
+    answered yet (still starting, or busy with another request).
+    """
     try:
         state = json.loads(runtime_path.read_text(encoding="utf-8"))
         port = int(state["port"])
         if not 1 <= port <= 65535:
-            return False
+            return "waiting", ""
         base = f"http://127.0.0.1:{port}"
         request = Request(base + "/api/status", headers={"X-Session-Token": state["token"]})
         with urlopen(request, timeout=1.5) as response:
             current = json.load(response)
         if current.get("version") != VERSION:
-            return False
+            return "version", str(current.get("version") or "其他版本")
         if launch_browser:
             webbrowser.open(base + "/?token=" + state["token"])
-        return True
+        return "opened", ""
     except (OSError, ValueError, KeyError, URLError):
-        return False
+        return "waiting", ""
 
 
 def main():
@@ -469,8 +513,11 @@ def main():
         msvcrt.locking(instance_lock.fileno(), msvcrt.LK_NBLCK, 1)
     except OSError:
         for _ in range(12):
-            if try_existing(runtime_path, not options.no_browser):
+            status, version = try_existing(runtime_path, not options.no_browser)
+            if status == "opened":
                 return
+            if status == "version":
+                raise RuntimeError(f"搜索数据目录正被拾句 {version} 使用，请先退出该版本再重新打开。")
             time.sleep(.25)
         raise RuntimeError("会话搜索正在启动或忙碌中，请稍后重新打开。")
     # Keep the file handle alive for the lifetime of the server.

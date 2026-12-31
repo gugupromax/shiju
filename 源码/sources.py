@@ -7,6 +7,7 @@ Image/audio attachments are not transcribed or OCRed.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import datetime as dt
 import io
 import re
@@ -19,6 +20,18 @@ from dataclasses import dataclass
 from typing import Any, Iterator
 
 import zstandard
+
+
+_partial_tail = contextvars.ContextVar("shiju_partial_tail", default=False)
+
+
+def reset_read_flags() -> None:
+    _partial_tail.set(False)
+
+
+def incomplete_read() -> bool:
+    """True when the last read skipped a trailing line that was not valid JSON yet."""
+    return _partial_tail.get()
 
 
 @dataclass(frozen=True)
@@ -287,6 +300,7 @@ def _rows(path: str) -> Iterator[tuple[int, dict[str, Any]]]:
             except json.JSONDecodeError as exc:
                 # A running application may not yet have finished its last row.
                 if not line.endswith(("\n", "\r")):
+                    _partial_tail.set(True)
                     continue
                 raise ValueError(f"第 {number} 行不是有效 JSON：{exc.msg}") from exc
             if not isinstance(row, dict):
@@ -673,7 +687,7 @@ def _zcode(source: SourceFile) -> Iterator[Message]:
 
         def emit():
             session = sessions.get(sid)
-            title = str(session["title"]) if session else "ZCode 会话"
+            title = str(session["title"] or "ZCode 会话") if session else "ZCode 会话"
             child = bool(session["parent_id"]) if session else False
             if text_parts:
                 yield Message(sid, title, role, "\n".join(text_parts), stamp,

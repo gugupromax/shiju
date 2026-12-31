@@ -6,13 +6,15 @@
 
 选中原会话，点击「复制给 AI」，把读取指引粘贴到新工具。接收方需要有权限读取本机原文件。每次交接由你发起，拾句不会在后台自动同步聊天记录。
 
-**[下载 v1.6.0 Windows x64 便携版 · 9.73 MiB](https://github.com/gugupromax/shiju/releases/download/v1.6.0/Shiju-1.6.0-Windows-x64.zip)**　·　[正式版说明与 SHA256](https://github.com/gugupromax/shiju/releases/tag/v1.6.0)　·　[用户说明](用户说明.txt)
+**[下载 v1.6.1 Windows x64 便携版 · 9.74 MiB](https://github.com/gugupromax/shiju/releases/download/v1.6.1/Shiju-1.6.1-Windows-x64.zip)**　·　[正式版说明与 SHA256](https://github.com/gugupromax/shiju/releases/tag/v1.6.1)　·　[用户说明](用户说明.txt)
 
 ![拾句深色主界面，左侧按来源筛选，中间浏览会话，右侧预览与复制](docs/main.png)
 
-## v1.6.0 电脑工作台
+## v1.6.1 电脑工作台
 
-左侧显示各来源已索引的会话数。悬停来源点「仅此」可单独查看，点「全选」恢复。窗口变窄时，用「筛选」展开来源和存储管理。
+索引跟随源文件：会话被压缩、回退或编辑变短后，更新索引即按原始记录刷新；完全重复的消息只保留一条，消息计数不再虚高。清除停用索引在后台核对，期间界面与搜索不阻塞。旧版本占用数据目录时会提示先退出旧版。
+
+宽屏常驻来源、结果和预览三栏，窗口缩小时可在「筛选」中选择来源和管理存储。
 
 | 快捷键 | 操作 |
 | --- | --- |

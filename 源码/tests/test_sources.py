@@ -203,6 +203,24 @@ class SourceTests(unittest.TestCase):
         rows = list(iter_messages(_source(p, "WorkBuddy", "jsonl")))
         self.assertEqual(len(rows), 1)
 
+    def test_zcode_session_without_title_uses_default_name(self):
+        path = self.root / "zcode.db"
+        con = sqlite3.connect(path)
+        try:
+            con.executescript("""
+              CREATE TABLE session(id TEXT,title TEXT,parent_id TEXT);
+              CREATE TABLE message(id TEXT,session_id TEXT,time_created INTEGER,data TEXT,sequence INTEGER);
+              CREATE TABLE part(id TEXT,message_id TEXT,session_id TEXT,time_created INTEGER,data TEXT,sequence INTEGER);
+              INSERT INTO session VALUES('s',NULL,NULL);
+              INSERT INTO message VALUES('m','s',1700000000000,'{"role":"user"}',1);
+              INSERT INTO part VALUES('p','m','s',1700000000000,'{"type":"text","text":"无标题会话正文"}',1);
+            """)
+            con.commit()
+        finally:
+            con.close()
+        rows = list(iter_messages(_source(path, "ZCode", "sqlite")))
+        self.assertEqual([(row.title, row.text) for row in rows], [("ZCode 会话", "无标题会话正文")])
+
 
 if __name__ == "__main__":
     unittest.main()

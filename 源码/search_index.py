@@ -2,6 +2,9 @@
 
 Source readers live in sources.py. An update is committed one source at a time;
 an unreadable/partially-written source leaves its previous searchable copy intact.
+A source that parses cleanly and is unchanged while it is read replaces the old
+copy even when it is shorter (DSH surface replace, Gemini rewind, edited files).
+A file that changes during the read is kept as the previous copy and retried.
 """
 from __future__ import annotations
 
@@ -21,6 +24,18 @@ import sources
 
 SCHEMA_VERSION = "1"
 
+
+class SourceBusy(RuntimeError):
+    """The source file changed while it was read. Keep the previous copy and retry later."""
+
+
+def _source_stamp(source, path) -> tuple[int, int] | None:
+    """Signature (size, mtime_ns) of the source file as it is on disk right now."""
+    try:
+        current = sources._source(Path(path), source.tool, source.format)
+    except OSError:
+        return None
+    return current.size, current.mtime_ns
 
 
 def _now() -> str:
@@ -56,12 +71,18 @@ def _compressed(path: str, fmt: str = "") -> bool:
 
 
 class SearchIndex:
-    def __init__(self, data_dir: Path):
+    def __init__(self, data_dir: Path, *, retain_missing: bool = False):
+        """retain_missing=True keeps indexed rows for sources that are missing from
+        disk, were disabled or failed to read. The desktop app always enables it and
+        only removes a disabled source's rows through clear_disabled(), after the
+        source files were verified to rebuild them. Without it, rebuild() deletes
+        rows whose file no longer exists in a complete scan."""
         self.data_dir = Path(data_dir).resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "conversations.sqlite"
         self._rebuild_lock = threading.Lock()
         self.fts_available = False
+        self.retain_missing = bool(retain_missing)
         self._init_schema()
 
     @contextmanager
@@ -144,25 +165,31 @@ class SearchIndex:
         conn.execute("DELETE FROM source_sessions WHERE source_id=?", (source_id,))
 
     def _index_source(self, source, path, old, cancel_event):
+        # Text sources are stamped before and after the read. A shorter snapshot
+        # is only accepted when the file stayed exactly the same during the read;
+        # otherwise a file being rewritten could look like a shorter conversation.
+        # SQLite snapshots are already consistent (validated committed WAL pages).
+        before = _source_stamp(source, path) if source.format != "sqlite" else None
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if old:
                 source_id = old["id"]
-                if getattr(self,"retain_missing",False):
-                    previous_counts = conn.execute("SELECT session_id,message_count FROM source_sessions WHERE source_id=?", (source_id,)).fetchall()
+                previous_counts = conn.execute("SELECT session_id,message_count FROM source_sessions WHERE source_id=?", (source_id,)).fetchall() if self.retain_missing else []
                 self._remove_messages(conn, source_id)
-                conn.execute("""UPDATE sources SET tool=?,format=?,size=?,mtime_ns=?,
-                    compressed=?,indexed_at=?,status='ok',error='' WHERE id=?""",
-                    (source.tool, source.format, source.size, source.mtime_ns,
-                     int(_compressed(path, source.format)), _now(), source_id))
+                conn.execute("UPDATE sources SET tool=?,format=?,status='ok',error='' WHERE id=?",
+                    (source.tool, source.format, source_id))
             else:
+                previous_counts = []
                 cursor = conn.execute("""INSERT INTO sources(path,tool,format,size,mtime_ns,
                     compressed,indexed_at) VALUES(?,?,?,?,?,?,?)""",
                     (path, source.tool, source.format, source.size, source.mtime_ns,
                      int(_compressed(path, source.format)), _now()))
                 source_id = cursor.lastrowid
             session_meta: dict[str, dict[str, Any]] = {}
+            seen: set[str] = set()
             batch = []
+            if source.format != "sqlite":
+                sources.reset_read_flags()
             for message in sources.iter_messages(source):
                 if cancel_event is not None and cancel_event.is_set():
                     raise InterruptedError("已停止更新")
@@ -174,13 +201,16 @@ class SearchIndex:
                 if role not in ("user", "assistant"):
                     continue
                 stamp = str(message.timestamp or "")
+                fingerprint = hashlib.sha256((sid + "\0" + role + "\0" + stamp + "\0" + text).encode("utf-8", "replace")).hexdigest()
+                if fingerprint in seen:
+                    continue  # Exact repeat within this file: same session, role, time and text.
+                seen.add(fingerprint)
                 title = str(message.title or "").strip()[:160]
                 meta = session_meta.setdefault(sid, {"title": title, "is_subagent": False, "count": 0})
                 if title and title != sid:
                     meta["title"] = title
                 meta["is_subagent"] |= bool(message.is_subagent)
                 meta["count"] += 1
-                fingerprint = hashlib.sha256((sid + "\0" + role + "\0" + stamp + "\0" + text).encode("utf-8", "replace")).hexdigest()
                 batch.append((source_id, sid, role, text, stamp, int(bool(message.is_subagent)), str(message.locator or ""), fingerprint))
                 if len(batch) >= 500:
                     conn.executemany("""INSERT INTO messages(source_id,session_id,role,text,
@@ -189,9 +219,18 @@ class SearchIndex:
             if batch:
                 conn.executemany("""INSERT INTO messages(source_id,session_id,role,text,
                     timestamp,is_subagent,locator,fingerprint) VALUES(?,?,?,?,?,?,?,?)""", batch)
-            if old and getattr(self,"retain_missing",False):
-                if any(sid not in session_meta or session_meta[sid]["count"] < count for sid,count in previous_counts):
-                    raise ValueError("会话或正文条数减少，保留上次索引，请核对来源")
+            after = _source_stamp(source, path) if source.format != "sqlite" else None
+            stable = before is not None and before == after
+            partial = source.format != "sqlite" and sources.incomplete_read()
+            if old and self.retain_missing:
+                shorter = any(sid not in session_meta or session_meta[sid]["count"] < count for sid,count in previous_counts)
+                if shorter and not stable:
+                    raise SourceBusy("文件在读取期间发生变化，已保留上次索引，稍后重试")
+                if shorter and partial:
+                    raise ValueError("文件末尾不完整，保留上次索引，请检查来源")
+            size, mtime_ns = before if stable else (source.size, source.mtime_ns)
+            conn.execute("""UPDATE sources SET size=?,mtime_ns=?,compressed=?,indexed_at=?,status='ok',error='' WHERE id=?""",
+                (size, mtime_ns, int(_compressed(path, source.format)), _now(), source_id))
             conn.executemany("""INSERT INTO source_sessions(source_id,session_id,title,
                 is_subagent,message_count) VALUES(?,?,?,?,?)""",
                 [(source_id, sid, meta["title"] or sid, int(meta["is_subagent"]), meta["count"])
@@ -199,20 +238,26 @@ class SearchIndex:
             if self.fts_available:
                 conn.execute("INSERT INTO message_fts(rowid,text) SELECT id,text FROM messages WHERE source_id=?", (source_id,))
 
-    def clear_disabled(self, tool):
+    def clear_disabled(self, tool, progress=None):
         if not self._rebuild_lock.acquire(blocking=False):
             raise RuntimeError("索引更新中，稍后再清除")
         try:
             with self._connect() as conn:
                 conn.execute("PRAGMA secure_delete=ON")
-                ids = conn.execute("SELECT id FROM sources WHERE tool=?", (tool,)).fetchall()
-                if getattr(self,"retain_missing",False):
-                    for item in conn.execute("SELECT * FROM sources WHERE tool=?", (tool,)):
+                rows = conn.execute("SELECT * FROM sources WHERE tool=?", (tool,)).fetchall()
+                ids = [row["id"] for row in rows]
+                if self.retain_missing:
+                    import collections
+                    for number, item in enumerate(rows, 1):
+                        if progress:
+                            try:
+                                progress(number, len(rows))
+                            except Exception:
+                                pass
                         try:
                             source = sources._source(Path(item["path"]),tool,item["format"])
                             if (source.size,source.mtime_ns)!=(item["size"],item["mtime_ns"]) or item["status"]!="ok":
                                 raise ValueError
-                            import collections
                             saved = collections.Counter(r[0] for r in conn.execute("SELECT fingerprint FROM messages WHERE source_id=?",(item["id"],)))
                             for msg in sources.iter_messages(source):
                                 key = "\0".join((str(msg.session_id),msg.role,str(msg.timestamp or ""),msg.text))
@@ -221,8 +266,8 @@ class SearchIndex:
                                 raise ValueError
                         except Exception as exc:
                             raise RuntimeError("无法确认全部正文可从原文件重建，已保留停用索引") from exc
-                for row in ids:
-                    self._remove_messages(conn, row[0])
+                for source_id in ids:
+                    self._remove_messages(conn, source_id)
                 conn.execute("DELETE FROM sources WHERE tool=?", (tool,))
                 if ids and self.fts_available:
                     conn.execute("INSERT INTO message_fts(message_fts) VALUES('optimize')")
@@ -282,6 +327,12 @@ class SearchIndex:
                 except InterruptedError:
                     cancelled = True
                     break
+                except SourceBusy as exc:
+                    # The file changed while it was read. Nothing was committed:
+                    # the previous copy (if any) stays searchable and the next
+                    # update reads the file again.
+                    warnings.append(f"{source.tool}：{exc}")
+                    emit("indexing", number, len(source_files), path, source.tool, "文件正在变化，稍后重试")
                 except Exception as exc:
                     error = f"{type(exc).__name__}: {exc}"
                     errors.append({"path": path, "error": error})
@@ -296,7 +347,7 @@ class SearchIndex:
                     emit("indexing", number, len(source_files), path, source.tool, "读取失败，保留上次可用内容")
             failed = {str(w).partition("：")[0] for w in discovery_warnings}
             unknown = failed - sources.SUPPORTED_TOOLS
-            if not cancelled and not unknown and not getattr(self,"retain_missing",False):
+            if not cancelled and not unknown and not self.retain_missing:
                 stale = [old for path, old in existing.items()
                          if path not in current_paths and old["tool"] not in failed and (tools is None or old["tool"] in tools)]
                 for old in stale:

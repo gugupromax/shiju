@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,14 +13,30 @@ import app
 
 
 class FakeIndex:
-    def __init__(self, _path):
+    def __init__(self, _path, **options):
+        self.options = options
         self.rebuilt = threading.Event()
         self.indexed_tools = None
+        self.cleared = None
+        self.clear_gate = None
+        self.clear_error = None
+        self.clear_progress = None
 
     def rebuild(self, *, progress_callback, cancel_event, tools):
         self.indexed_tools = tools
         self.rebuilt.set()
         return {}
+
+    def clear_disabled(self, tool, progress=None):
+        self.cleared = tool
+        self.clear_progress = progress
+        if progress:
+            progress(1, 2)
+        if self.clear_gate is not None:
+            self.clear_gate.wait(3)
+        if self.clear_error is not None:
+            raise self.clear_error
+        return 1
 
     def stats(self, *, summary_only=False):
         return {"sources": [{"tool": "WorkBuddy", "files": 2, "sessions": 1, "messages": 5}],
@@ -94,14 +111,71 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(reopened.status()["selected_tools"], ["OpenCode"])
             discover.assert_not_called()
 
+    def wait_clear(self, timeout=3):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if not self.application.indexing:
+                return
+            time.sleep(.02)
+        self.fail("clear-disabled did not finish")
+
     def test_only_disabled_index_can_be_removed(self):
-        with patch.object(self.application.index,"clear_disabled",create=True,return_value=1) as purge:
-            with self.assertRaises(HTTPError) as error:
-                self.post_json("/api/clear-disabled",{"tool":"WorkBuddy"})
-            error.exception.close()
-            purge.assert_not_called()
-            self.assertEqual(self.post_json("/api/clear-disabled",{"tool":"DSH"})["removed"],1)
-            purge.assert_called_once_with("DSH")
+        with self.assertRaises(HTTPError) as error:
+            self.post_json("/api/clear-disabled",{"tool":"WorkBuddy"})
+        self.assertEqual(error.exception.code, 409)
+        error.exception.close()
+        self.assertIsNone(self.application.index.cleared)
+        result = self.post_json("/api/clear-disabled",{"tool":"DSH"})
+        self.assertTrue(result["started"])
+        self.wait_clear()
+        self.assertEqual(self.application.index.cleared, "DSH")
+        state = self.get_json("/api/status")["clear"]
+        self.assertEqual((state["tool"], state["state"], state["removed"]), ("DSH", "done", 1))
+
+    def test_clear_runs_in_background_without_blocking_status(self):
+        self.application.index.clear_gate = threading.Event()
+        self.assertTrue(self.post_json("/api/clear-disabled", {"tool": "DSH"})["started"])
+        deadline = time.time() + 2
+        status = self.get_json("/api/status")
+        while status["progress"].get("total") != 2 and time.time() < deadline:
+            time.sleep(.02)
+            status = self.get_json("/api/status")
+        started = time.perf_counter()
+        status = self.get_json("/api/status")
+        self.assertLess(time.perf_counter() - started, 1.0)
+        self.assertTrue(status["indexing"])
+        self.assertEqual(status["clear"]["state"], "running")
+        self.assertEqual(status["progress"]["phase"], "clearing")
+        self.assertEqual((status["progress"]["current"], status["progress"]["total"]), (1, 2))
+        with self.assertRaises(HTTPError) as error:
+            self.post_json("/api/clear-disabled", {"tool": "DSH"})
+        self.assertEqual(error.exception.code, 409)
+        error.exception.close()
+        self.application.index.clear_gate.set()
+        self.wait_clear()
+        final = self.get_json("/api/status")["clear"]
+        self.assertEqual((final["state"], final["removed"], final["error"]), ("done", 1, ""))
+
+    def test_clear_failure_is_reported_in_status(self):
+        self.application.index.clear_error = RuntimeError("无法确认全部正文可从原文件重建，已保留停用索引")
+        self.post_json("/api/clear-disabled", {"tool": "DSH"})
+        self.wait_clear()
+        status = self.get_json("/api/status")
+        self.assertEqual(status["clear"]["state"], "error")
+        self.assertIn("无法确认", status["clear"]["error"])
+        self.assertIsNone(status["released"])
+
+    def test_index_retains_missing_sources_explicitly(self):
+        self.assertTrue(self.application.index.options.get("retain_missing"))
+
+    def test_try_existing_tells_which_version_is_running(self):
+        runtime = Path(self.temp.name) / "运行状态.json"
+        runtime.write_text(json.dumps({"port": self.server.server_port, "token": self.application.token}), encoding="utf-8")
+        self.assertEqual(app.try_existing(runtime, False), ("opened", ""))
+        with patch.object(self.application, "status", return_value={"version": "1.5.1-rc.1"}):
+            self.assertEqual(app.try_existing(runtime, False), ("version", "1.5.1-rc.1"))
+        runtime.write_text("{", encoding="utf-8")
+        self.assertEqual(app.try_existing(runtime, False), ("waiting", ""))
 
     def test_private_api_needs_session(self):
         with self.assertRaises(HTTPError) as error:

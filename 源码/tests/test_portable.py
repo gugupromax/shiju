@@ -123,3 +123,61 @@ class Portable(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.app.save_sources(dict(scan_id=scan['scan_id'],tools=['WorkBuddy'],paths={}))
         self.assertFalse(self.app.settings_path.exists())
+
+    def test_dsh_replace_shrinks_index_when_file_is_stable(self):
+        folder=self.root/'dsh'/'sessions'/'proj'; folder.mkdir(parents=True)
+        record=folder/'session-1.jsonl'
+        def write(rows):
+            record.write_text("".join(json.dumps(r,ensure_ascii=False)+"\n" for r in rows),'utf8')
+        write([{"type":"session","id":"d1","delegationDepth":0},
+               {"type":"user/message","seq":1,"data":{"content":[{"text":"第一条旧消息 alpha"}]}},
+               {"type":"user/message","seq":2,"data":{"content":[{"text":"第二条旧消息 beta"}]}}])
+        self.idx.paths={'DSH':str(self.root/'dsh'/'sessions')}
+        self.assertEqual(self.idx.rebuild(tools={'DSH'})["errors"],[])
+        self.assertEqual((self.idx.search("alpha")["total"],self.idx.search("beta")["total"]),(1,1))
+        with record.open("a",encoding="utf8") as stream:
+            stream.write(json.dumps({"type":"user/message","seq":3,
+                "surfaceOp":{"op":"replace","startSeq":1,"endSeq":2},
+                "data":{"content":[{"text":"合并后的新消息 gamma"}]}},ensure_ascii=False)+"\n")
+        result=self.idx.rebuild(tools={'DSH'})
+        self.assertEqual(result["errors"],[])
+        self.assertEqual(result["warnings"],[])
+        self.assertEqual(self.idx.search("alpha")["total"],0)
+        self.assertEqual(self.idx.search("beta")["total"],0)
+        self.assertEqual(self.idx.search("gamma")["total"],1)
+
+    def test_gemini_rewind_shrinks_index_when_file_is_stable(self):
+        folder=self.root/'gemini'/'proj'/'chats'; folder.mkdir(parents=True)
+        record=folder/'session-1.jsonl'
+        rows=[{"sessionId":"g1"},
+              {"type":"user","id":"m1","content":"旧问题 alpha","timestamp":1700000000000},
+              {"type":"gemini","id":"m2","content":"旧回答 beta","timestamp":1700000001000},
+              {"type":"user","id":"m3","content":"旧追问 gamma","timestamp":1700000002000}]
+        record.write_text("".join(json.dumps(r,ensure_ascii=False)+"\n" for r in rows),'utf8')
+        self.idx.paths={'Gemini CLI':str(self.root/'gemini')}
+        self.assertEqual(self.idx.rebuild(tools={'Gemini CLI'})["errors"],[])
+        self.assertEqual(self.idx.search("gamma")["total"],1)
+        with record.open("a",encoding="utf8") as stream:
+            stream.write(json.dumps({"$rewindTo":"m2"})+"\n")
+        result=self.idx.rebuild(tools={'Gemini CLI'})
+        self.assertEqual(result["errors"],[])
+        self.assertEqual(result["warnings"],[])
+        self.assertEqual(self.idx.search("alpha")["total"],1)
+        self.assertEqual(self.idx.search("beta")["total"],0)
+        self.assertEqual(self.idx.search("gamma")["total"],0)
+
+    def test_codex_repeated_history_is_stored_once(self):
+        folder=self.root/'codex'/'sessions'; folder.mkdir(parents=True)
+        record=folder/'rollout-2026-12-01T10-00-00-aaaa.jsonl'
+        history=[{"id":f"m{i}","type":"message","role":"user","content":[{"type":"text","text":"继续执行"}]} for i in range(4)]
+        rows=[{"type":"session_meta","payload":{"id":"thread-a"}},
+              {"type":"compacted","payload":{"replacement_history":history}},
+              {"type":"response_item","timestamp":"2026-12-01T10:00:00.000Z",
+               "payload":{"id":"m9","type":"message","role":"assistant","content":[{"type":"text","text":"新的回复 delta"}]}}]
+        record.write_text("".join(json.dumps(r,ensure_ascii=False)+"\n" for r in rows),'utf8')
+        self.idx.paths={'Codex':str(self.root/'codex'/'sessions')}
+        result=self.idx.rebuild(tools={'Codex'})
+        self.assertEqual(result["errors"],[])
+        self.assertEqual(self.idx.stats()["messages"],2)
+        self.assertEqual(self.idx.get_session("Codex","thread-a")["message_total"],2)
+        self.assertEqual(self.idx.search("继续执行")["results"][0]["hit_count"],1)
