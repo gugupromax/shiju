@@ -24,7 +24,7 @@ from search_index import SearchIndex
 import sources
 import storage
 
-VERSION = "1.5.0-rc5"
+VERSION = "1.5.0"
 
 
 def application_dir() -> Path:
