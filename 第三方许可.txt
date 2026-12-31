@@ -1,6 +1,7 @@
 ﻿Windows x64 依赖说明
+拾句的 MIT 许可证适用于项目自有代码和文档。以下第三方组件保留各自的版权和许可条款。
 CPython 3.14.3 采用 PSF License。完整条款及随附组件声明见许可证/Python-and-components.txt。
-SQLite / FTS5 属公共领域。OpenSSL 3 采用 Apache-2.0。libffi 采用 MIT，bzip2 采用 bzip2 许可。XZ 的 liblzma 组件按 Python 随附声明。Zstandard 采用 BSD 许可，python-zstandard 0.25.0 见 zstandard.txt。
-PyInstaller 6.22.3 引导程序采用 GPL 及打包例外，见 pyinstaller.txt。包内的 VCRUNTIME140.dll 与 VCRUNTIME140_1.dll 来自 CPython Windows 发行版，UCRT 和 Windows API 由系统提供。系统浏览器由用户提供。Playwright 与 Node 仅用于测试，未装入程序。
+SQLite / FTS5 属公共领域。OpenSSL 3 采用 Apache-2.0。libffi 采用 MIT，bzip2 采用 bzip2 许可。CPython 3.14.3 的 Windows 构建配置指定 XZ 5.2.5，该版本的 liblzma 由上游声明为公共领域（https://github.com/tukaani-project/xz/blob/v5.2.5/COPYING）。Zstandard 采用 BSD 许可，python-zstandard 0.25.0 见许可证/zstandard.txt。
+PyInstaller 6.22.3 引导程序采用 GPL 及打包例外，见许可证/pyinstaller.txt。包内的 VCRUNTIME140.dll 与 VCRUNTIME140_1.dll 来自 CPython Windows 发行版，UCRT 和 Windows API 由系统提供。系统浏览器由用户提供。Playwright 与 Node 仅用于测试，未装入程序。
 
 使用或再分发前请阅读并同意随附的 许可证/Python-and-components.txt 中 Microsoft Distributable Code 条款。不同意请勿使用或再分发。不得修改相关版权、商标或专利声明，不得暗示微软出品或背书，不得将其分发用于非微软平台或恶意程序。再分发者须要求下游用户遵守同等保护条件。完整内容以随附许可原文为准。

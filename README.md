@@ -50,7 +50,7 @@
 
 ## 数据边界
 
-每个目录独立维护索引，首次使用需选来源。不要指向另一版本的搜索数据目录。不同目录之间不自动迁移或同步。历史文件缺失时保留已有搜索结果。重新打包请仅用干净产物，切勿分享使用过的程序目录。仓库源码供审阅，作者尚未指定公开再分发许可。
+每个目录独立维护索引，首次使用需选来源。不要指向另一版本的搜索数据目录。不同目录之间不自动迁移或同步。历史文件缺失时保留已有搜索结果。重新打包请仅用干净产物，切勿分享使用过的程序目录。
 
 ## 第一次使用和退出
 
@@ -79,6 +79,12 @@ node tests/ui_smoke.cjs
 Set-Location ..
 ```
 
+## 许可证
+
+拾句的自有代码和文档以 [MIT 许可证](LICENSE) 开源。复制或分发软件及其实质性部分时，请保留版权声明和许可声明。
+
+第三方组件各自遵循原有许可。分发 Windows 便携包时，请随包保留 [第三方许可说明](第三方许可.txt) 和 [许可证目录](许可证/)，并遵守其中的组件条款。
+
 ## Windows x64 源码构建
 
 在可写的新目录使用干净的源码副本，使用自备的 Python 3.14.3 x64、隔离环境及已备齐依赖的本地 wheelhouse。以下命令在包含“源码”的目录执行，不修改全局安装。
@@ -89,7 +95,7 @@ py -3.14 -m venv .venv
 Set-Location 源码
 ..\.venv\Scripts\python.exe -B -m PyInstaller --distpath ..\out --workpath ..\work 会话搜索.spec
 Set-Location ..
-Copy-Item -LiteralPath 用户说明.txt,第三方许可.txt,许可证 -Destination .\out\会话搜索 -Recurse
+Copy-Item -LiteralPath LICENSE,用户说明.txt,第三方许可.txt,许可证 -Destination .\out\会话搜索 -Recurse
 Compress-Archive -LiteralPath .\out\会话搜索 -DestinationPath .\会话搜索-自建.zip
 ```
 
